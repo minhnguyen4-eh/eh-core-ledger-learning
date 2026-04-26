@@ -6,6 +6,5 @@ FactoryBot.define do
     accrual_amount { "9.99" }
     accrual_day { 1 }
     accrual_month { 1 }
-    id { "" }
   end
 end

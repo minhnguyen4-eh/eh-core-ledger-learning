@@ -3,6 +3,5 @@ FactoryBot.define do
     leave_category { nil }
     organisation { nil }
     name { "MyString" }
-    id { "" }
   end
 end

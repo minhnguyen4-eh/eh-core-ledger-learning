@@ -7,6 +7,5 @@ FactoryBot.define do
     transaction_type { "MyString" }
     effective_at { "2026-04-26" }
     reason { "MyString" }
-    id { "" }
   end
 end
