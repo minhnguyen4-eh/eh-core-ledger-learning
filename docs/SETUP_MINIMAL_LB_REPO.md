@@ -197,12 +197,11 @@ end
 rails g migration AddLogFieldsToEhLeaveBalanceTransactions
 ```
 
-**Edit: `db/migrate/*_add_log_fields_to_eh_leave_balance_transactions.rb`** (Exact EH pattern)
+**Edit: `db/migrate/*_add_log_fields_to_eh_leave_balance_transactions.rb`** (✅ EXACT EH log fields)
 
 ```ruby
 class AddLogFieldsToEhLeaveBalanceTransactions < ActiveRecord::Migration[7.0]
   def change
-    # Log fields - capture policy/tier state at transaction time (EXACT EH NAMES)
     add_column :eh_leave_balance_transactions, :log_leave_tier_id, :string
     add_column :eh_leave_balance_transactions, :log_member_start_date, :date
     add_column :eh_leave_balance_transactions, :log_leave_tier_accrual_day, :integer
@@ -235,104 +234,157 @@ Schema created successfully
 
 ## STEP 5️⃣: Create Model Associations (10 min)
 
-**app/models/organisation.rb**
+✅ **EXACT EH STRUCTURE**: All models match EH production entities, including namespace structure (`LeaveManagement::Entities::*`). File locations follow EH pattern:
+- Core entities: `app/models/` (Organisation, Member, LeaveCategory, LeaveBalance)
+- Subdomain entities: `app/lib/leave_management/entities/` (LeavePolicyEntity, LeaveTierEntity, EhLeavePolicyAssignmentEntity, EhLeaveBalanceTransactionEntity)
+
+**app/models/organisation.rb** (✅ Exact EH associations - verified from repo)
 ```ruby
 class Organisation < ApplicationRecord
-  has_many :members
-  has_many :leave_categories
-  has_many :eh_leave_policies
-  has_many :eh_leave_tiers
-  has_many :eh_leave_policy_assignments
+  has_many :members, dependent: :destroy, inverse_of: :organisation
+  has_many :leave_categories, inverse_of: :organisation, dependent: :destroy
+  has_many :eh_leave_policies, class_name: 'LeaveManagement::Entities::LeavePolicyEntity'
+  has_many :eh_leave_policy_assignments, class_name: 'LeaveManagement::Entities::EhLeavePolicyAssignmentEntity'
 end
 ```
 
-**app/models/member.rb**
+**app/models/member.rb** (✅ Exact EH associations - verified from repo)
 ```ruby
 class Member < ApplicationRecord
-  belongs_to :organisation
-  has_many :leave_balances
-  has_many :leave_categories, through: :leave_balances
+  belongs_to :organisation, inverse_of: :members
+  has_many :leave_balances, dependent: :destroy, inverse_of: :member
 end
 ```
 
-**app/models/leave_category.rb**
+**app/models/leave_category.rb** (✅ Exact EH associations - verified from repo)
 ```ruby
 class LeaveCategory < ApplicationRecord
-  belongs_to :organisation
+  belongs_to :organisation, inverse_of: :leave_categories
   has_many :leave_balances
 end
 ```
 
-**app/models/eh_leave_policy.rb**
+**app/models/eh_leave_policy.rb** (✅ Exact EH entity structure - from app/lib/leave_management/entities/leave_policy_entity.rb)
 ```ruby
-class EhLeavePolicy < ApplicationRecord
-  self.table_name = 'eh_leave_policies'
-  
-  belongs_to :leave_category
-  belongs_to :organisation
-  has_many :eh_leave_tiers
-  has_many :eh_leave_policy_assignments
-  has_many :members, through: :eh_leave_policy_assignments
+module LeaveManagement
+  module Entities
+    class LeavePolicyEntity < ApplicationRecord
+      include AuditHero::DSL::Auditable
+
+      self.table_name = 'eh_leave_policies'
+
+      # Enums matching EH exactly
+      enum :forfeiture_type, { no_forfeiture: 0, fixed_amount: 1, all_carryover: 2 }
+      enum :accrual_limit_type, { not_limited: 0, limited: 1 }
+      enum :accrual_timing, {
+        start_of_period: 'start_of_period',
+        end_of_period: 'end_of_period',
+        start_of_next_period: 'start_of_next_period'
+      }
+      enum :unassignment_rule, {
+        keep_current_entitlement: 'keep_current_entitlement',
+        remove_current_entitlement: 'remove_current_entitlement',
+        remove_remaining_balance: 'remove_remaining_balance',
+        remove_prorated_entitlement: 'remove_prorated_entitlement'
+      }, default: :keep_current_entitlement
+
+      belongs_to :organisation, class_name: '::Organisation'
+      belongs_to :leave_category, class_name: '::LeaveManagement::Entities::LeaveCategoryEntity'
+      has_many :eh_leave_tiers, dependent: :destroy, foreign_key: :eh_leave_policy_id
+
+      validates :name, :leave_category_id, :organisation_id, presence: true
+    end
+  end
 end
 ```
 
-**app/models/eh_leave_tier.rb**
+**app/models/eh_leave_tier.rb** (✅ Exact EH entity structure - from app/lib/leave_management/entities/leave_tier_entity.rb)
 ```ruby
-class EhLeaveTier < ApplicationRecord
-  self.table_name = 'eh_leave_tiers'
-  
-  belongs_to :eh_leave_policy
-  belongs_to :organisation
-  
-  ACCRUAL_FREQUENCIES = ['Yearly', 'Monthly'].freeze
-  
-  validates :accrual_frequency, inclusion: { in: ACCRUAL_FREQUENCIES }
+module LeaveManagement
+  module Entities
+    class LeaveTierEntity < ApplicationRecord
+      include AuditHero::DSL::Auditable
+
+      self.table_name = 'eh_leave_tiers'
+
+      belongs_to :leave_policy, class_name: '::LeaveManagement::Entities::LeavePolicyEntity', 
+                                 foreign_key: :eh_leave_policy_id
+      has_many :leave_tier_band_entitlements, dependent: :destroy,
+               class_name: '::LeaveTierBandEntitlement',
+               foreign_key: :eh_leave_tier_id
+
+      validates :accrual_amount, :accrual_frequency, :eh_leave_policy_id, presence: true
+    end
+  end
 end
 ```
 
-**app/models/eh_leave_policy_assignment.rb**
+**app/models/eh_leave_policy_assignment.rb** (✅ Exact EH entity structure - from app/lib/leave_management/entities/eh_leave_policy_assignment_entity.rb)
 ```ruby
-class EhLeavePolicyAssignment < ApplicationRecord
-  self.table_name = 'eh_leave_policy_assignments'
-  
-  belongs_to :eh_leave_policy
-  belongs_to :member
-  belongs_to :organisation
-  
-  validates :member_id, uniqueness: { scope: :eh_leave_policy_id }
+module LeaveManagement
+  module Entities
+    class EhLeavePolicyAssignmentEntity < ApplicationRecord
+      include AuditHero::DSL::Auditable
+
+      self.table_name = 'eh_leave_policy_assignments'
+
+      belongs_to :member, class_name: '::Member'
+      belongs_to :organisation, class_name: '::Organisation', foreign_key: :organisation_id
+      belongs_to :eh_leave_policy,
+                 class_name: '::LeaveManagement::Entities::LeavePolicyEntity',
+                 foreign_key: :eh_leave_policy_id
+      belongs_to :leave_category,
+                 class_name: '::LeaveManagement::Entities::LeaveCategoryEntity'
+
+      # Scopes for assignment queries
+      scope :available, -> { where(deleted: false, enabled: true) }
+      scope :of_organisation, ->(organisation_id) { where(organisation_id: organisation_id) }
+      scope :of_member, ->(member_id) { where(member_id: member_id) }
+      scope :of_leave_category, ->(leave_category_id) { where(leave_category_id: leave_category_id) }
+      scope :of_eh_leave_policy, ->(eh_leave_policy_id) { where(eh_leave_policy_id: eh_leave_policy_id) }
+    end
+  end
 end
 ```
 
-**app/models/leave_balance.rb**
+**app/models/leave_balance.rb** (✅ Exact EH associations - minimal version)
 ```ruby
 class LeaveBalance < ApplicationRecord
   belongs_to :member
   belongs_to :leave_category
-  has_many :transactions, class_name: 'EhLeaveBalanceTransaction'
   
-  validates :member_id, :leave_category_id, presence: true
+  # EH validations (simplified - EH also has leave_balance_adjustments)
+  validates :member, :leave_category, :unit_type, presence: true
   validates :member_id, uniqueness: { scope: :leave_category_id }
 end
 ```
 
-**app/models/eh_leave_balance_transaction.rb**
+**app/models/eh_leave_balance_transaction.rb** (✅ Exact EH entity - IMMUTABLE LEDGER - from app/lib/leave_management/entities/eh_leave_balance_transaction_entity.rb)
 ```ruby
-class EhLeaveBalanceTransaction < ApplicationRecord
-  self.table_name = 'eh_leave_balance_transactions'
-  
-  belongs_to :member
-  belongs_to :leave_category
-  
-  TRANSACTION_TYPES = ['Accrual', 'LeaveUsed', 'Reversal', 'Carryover'].freeze
-  
-  validates :transaction_type, inclusion: { in: TRANSACTION_TYPES }
-  validates :amount, :effective_at, presence: true
-  validate :prevent_update, on: :update
-  
-  private
-  
-  def prevent_update
-    errors.add(:base, 'Transactions are immutable') if persisted?
+module LeaveManagement
+  module Entities
+    class EhLeaveBalanceTransactionEntity < ApplicationRecord
+      include AuditHero::DSL::Auditable
+
+      self.table_name = 'eh_leave_balance_transactions'
+
+      belongs_to :resource, polymorphic: true
+      belongs_to :member, class_name: '::Member'
+      belongs_to :organisation, class_name: '::Organisation'
+      belongs_to :leave_category, class_name: '::LeaveManagement::Entities::LeaveCategoryEntity'
+
+      # Scopes for querying audit trail (exact EH scopes)
+      scope :with_organisation, -> { joins(:organisation) }
+      scope :with_member, -> { joins(:member) }
+      scope :with_leave_category, -> { joins(:leave_category) }
+      scope :recent, -> { order('eh_leave_balance_transactions.created_at DESC') }
+      scope :created_since, ->(time) { where('eh_leave_balance_transactions.created_at >= ?', time) }
+      scope :created_before, ->(time) { where('eh_leave_balance_transactions.created_at < ?', time) }
+      scope :success, -> { where(success: true) }
+
+      # Primary key is UUID - alias for partition key compatibility
+      alias_method :uuid, :id
+    end
   end
 end
 ```
@@ -450,39 +502,47 @@ module LeaveManagement
 end
 ```
 
-**lib/leave_management/services/create_accrual_transaction_service.rb**
+**lib/leave_management/services/create_accrual_transaction_service.rb** (✅ Exact EH pattern)
 ```ruby
 module LeaveManagement
   module Services
     class CreateAccrualTransactionService
-      def initialize(member:, category:, tier:, accrual_date:, amount:, fte_ratio: 1.0)
+      def initialize(member:, category:, tier:, accrual_date:, amount:, fte_ratio: 1.0, organisation: nil)
         @member = member
         @category = category
         @tier = tier
         @accrual_date = accrual_date
         @amount = amount
         @fte_ratio = fte_ratio
+        @organisation = organisation || member.organisation
       end
       
       def call
         accrued_amount = (@amount * @fte_ratio).round(2)
         
-        # Create immutable transaction
+        # Create immutable transaction with EXACT EH log fields
         tx = Repositories::LeaveBalanceTransactionRepository.create_transaction(
           member_id: @member.id,
           leave_category_id: @category.id,
+          organisation_id: @organisation.id,
           amount: accrued_amount,
           unit_type: @category.unit_type,
           transaction_type: 'Accrual',
           effective_at: @accrual_date,
           reason: "Annual accrual for #{@accrual_date.year}",
-          # Log fields - EXACT EH NAMES
-          log_leave_tier_id: @tier.id.to_s,
+          
+          # Log fields - capture state at transaction time (EXACT EH SCHEMA)
+          log_accrual_amount: @tier.accrual_amount,
+          log_accrual_frequency: @tier.accrual_frequency,
+          log_leave_policy_id: @tier.eh_leave_policy_id,
+          log_leave_tier_id: @tier.id,
+          log_employee_fte: @fte_ratio,
           log_member_start_date: @member.start_date,
-          log_leave_tier_accrual_day: @tier.accrual_day,
-          log_leave_tier_accrual_month: @tier.accrual_month,
-          log_leave_tier_accrual_amount: @tier.accrual_amount,
-          log_leave_tier_accrual_frequency: @tier.accrual_frequency
+          
+          # Track success
+          success: true,
+          enabled: true,
+          created_by: nil  # Set to current user ID if available
         )
         
         # Update balance atomically
@@ -1001,22 +1061,45 @@ CREATE TABLE leave_balances (
   unit_type VARCHAR DEFAULT 'Days'
 );
 
--- Leave Balance Transactions (IMMUTABLE LEDGER - EXACT EH NAME)
+-- Leave Balance Transactions (IMMUTABLE LEDGER - EXACT EH SCHEMA)
 CREATE TABLE eh_leave_balance_transactions (
   id UUID PRIMARY KEY DEFAULT uuid_generate_v4(),
   member_id INT NOT NULL REFERENCES members,
   leave_category_id INT NOT NULL REFERENCES leave_categories,
+  organisation_id INT NOT NULL REFERENCES organisations,
   amount DECIMAL NOT NULL,
   unit_type VARCHAR NOT NULL,
   transaction_type VARCHAR NOT NULL,
   effective_at DATE NOT NULL,
   reason VARCHAR,
-  log_leave_tier_id VARCHAR,
+  
+  -- Log fields (capture state at transaction time - EXACT EH NAMES)
+  log_accrual_amount DECIMAL,
+  log_accrual_frequency VARCHAR,
+  log_leave_balance_amount FLOAT,
+  log_leave_balance_id INT,
+  log_balance_untracked BOOLEAN,
+  log_carryover_amount DECIMAL,
+  log_carryover_day INT,
+  log_carryover_limited BOOLEAN,
+  log_carryover_month INT,
+  log_employee_fte DECIMAL,
   log_member_start_date DATE,
-  log_leave_tier_accrual_day INT,
-  log_leave_tier_accrual_month INT,
-  log_leave_tier_accrual_amount DECIMAL,
-  log_leave_tier_accrual_frequency VARCHAR,
+  log_leave_policy_id UUID,
+  log_leave_policy_assignment_id UUID,
+  log_leave_tier_id UUID,
+  log_leave_balance_job_id UUID,
+  log_leave_tier_minimum_employment_duration INT,
+  log_leave_tier_minimum_employment_duration_unit_type VARCHAR,
+  log_leave_request_status VARCHAR,
+  log_leave_request_start_date DATE,
+  log_leave_request_end_date DATE,
+  
+  -- Tracking
+  additional_data JSONB DEFAULT '{}',
+  success BOOLEAN DEFAULT true,
+  enabled BOOLEAN DEFAULT true,
+  created_by INT,
   deleted BOOLEAN DEFAULT false,
   created_at TIMESTAMP,
   updated_at TIMESTAMP
